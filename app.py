@@ -16,12 +16,17 @@ from ai_advisor import (
     generate_executive_memo_markdown,
     generate_executive_recommendation,
     parse_what_if_query,
+    test_gemini_connection,
 )
 from analytics import (
     SCENARIO_PRESETS,
+    apply_scenario_preset,
+    build_12_month_projection,
     build_competitor_benchmark,
     build_scenario_comparison,
     build_sensitivity_grid,
+    build_tornado_sensitivity,
+    solve_goal_seek,
 )
 from engine import (
     CURRENCY_CONFIG,
@@ -40,27 +45,43 @@ st.set_page_config(
 CUSTOM_CSS = """
 <style>
     .block-container {
-        padding-top: 1.4rem;
+        padding-top: 1.25rem;
         padding-bottom: 2.5rem;
+        max-width: 1400px;
     }
     .hero-banner {
-        background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 100%);
+        background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 65%, #1D4ED8 100%);
         color: #F8FAFC;
-        padding: 1.35rem 1.6rem;
+        padding: 1.25rem 1.55rem;
         border-radius: 14px;
-        margin-bottom: 1rem;
-        box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12);
+        margin-bottom: 0.9rem;
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 1rem;
+        flex-wrap: wrap;
     }
     .hero-banner h1 {
-        font-size: 1.65rem;
-        font-weight: 700;
-        margin: 0 0 0.35rem 0;
+        font-size: 1.55rem;
+        font-weight: 750;
+        margin: 0 0 0.25rem 0;
         color: #FFFFFF;
+        letter-spacing: -0.01em;
     }
     .hero-banner p {
         margin: 0;
         color: #CBD5E1;
-        font-size: 0.95rem;
+        font-size: 0.92rem;
+    }
+    .hero-pill {
+        background: rgba(255, 255, 255, 0.14);
+        border: 1px solid rgba(255, 255, 255, 0.24);
+        padding: 0.45rem 0.9rem;
+        border-radius: 10px;
+        font-size: 0.85rem;
+        color: #F8FAFC;
+        white-space: nowrap;
     }
     .kpi-card {
         background: #FFFFFF;
@@ -68,44 +89,79 @@ CUSTOM_CSS = """
         border-radius: 12px;
         padding: 0.85rem 1rem;
         box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
-        margin-bottom: 0.65rem;
+        margin-bottom: 0.6rem;
+        transition: border-color 0.15s ease;
+    }
+    .kpi-card:hover {
+        border-color: #93C5FD;
+    }
+    .kpi-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 0.4rem;
+        margin-bottom: 0.2rem;
     }
     .kpi-label {
-        font-size: 0.78rem;
-        font-weight: 600;
+        font-size: 0.74rem;
+        font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.04em;
         color: #64748B;
-        margin-bottom: 0.25rem;
+    }
+    .delta-pos {
+        font-size: 0.74rem;
+        font-weight: 600;
+        color: #047857;
+        background: #ECFDF5;
+        padding: 0.1rem 0.45rem;
+        border-radius: 999px;
+    }
+    .delta-neg {
+        font-size: 0.74rem;
+        font-weight: 600;
+        color: #B91C1C;
+        background: #FEF2F2;
+        padding: 0.1rem 0.45rem;
+        border-radius: 999px;
+    }
+    .delta-neu {
+        font-size: 0.74rem;
+        font-weight: 600;
+        color: #475569;
+        background: #F1F5F9;
+        padding: 0.1rem 0.45rem;
+        border-radius: 999px;
     }
     .kpi-value {
-        font-size: 1.42rem;
-        font-weight: 700;
+        font-size: 1.4rem;
+        font-weight: 750;
         color: #0F172A;
         line-height: 1.2;
     }
     .kpi-sub {
-        font-size: 0.8rem;
+        font-size: 0.79rem;
         color: #475569;
-        margin-top: 0.2rem;
+        margin-top: 0.22rem;
     }
-    .alert-box {
+    .guardrail-strip {
         border-radius: 10px;
-        padding: 0.75rem 1rem;
-        margin-bottom: 0.55rem;
+        padding: 0.65rem 1rem;
+        margin: 0.25rem 0 0.75rem 0;
         border-left: 5px solid;
+        font-size: 0.9rem;
     }
-    .alert-critical {
+    .guardrail-critical {
         background: #FEF2F2;
         border-color: #DC2626;
         color: #7F1D1D;
     }
-    .alert-warning {
+    .guardrail-warning {
         background: #FFFBEB;
         border-color: #D97706;
         color: #78350F;
     }
-    .alert-healthy {
+    .guardrail-healthy {
         background: #ECFDF5;
         border-color: #059669;
         color: #064E3B;
@@ -115,18 +171,27 @@ CUSTOM_CSS = """
         border: 1px solid #CBD5E1;
         border-top: 4px solid #2563EB;
         border-radius: 12px;
-        padding: 1.15rem 1.25rem;
+        padding: 1rem 1.15rem;
         box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+        margin-bottom: 0.75rem;
     }
     .badge-pill {
         display: inline-block;
-        padding: 0.18rem 0.6rem;
+        padding: 0.16rem 0.58rem;
         border-radius: 999px;
-        font-size: 0.75rem;
+        font-size: 0.74rem;
         font-weight: 600;
         background: #EFF6FF;
         color: #1D4ED8;
         border: 1px solid #BFDBFE;
+    }
+    .sidebar-stat {
+        font-size: 0.8rem;
+        color: #334155;
+        background: #F1F5F9;
+        padding: 0.35rem 0.6rem;
+        border-radius: 8px;
+        margin-bottom: 0.5rem;
     }
 </style>
 """
@@ -160,16 +225,21 @@ def _init_state(currency: str = "INR") -> None:
         st.session_state["what_if_result"] = None
     if "what_if_text" not in st.session_state:
         st.session_state["what_if_text"] = ""
+    if "pinned_scenarios" not in st.session_state:
+        st.session_state["pinned_scenarios"] = []
+    if "pin_name_input" not in st.session_state:
+        st.session_state["pin_name_input"] = "Custom Strategy 1"
 
 
 def _reset_currency_defaults() -> None:
-    """Callback when currency changes: load calibrated defaults for that currency."""
+    """Callback when currency changes or model is reset."""
     new_cur = st.session_state["currency"]
     defaults = SimulationInputs.default_for_currency(new_cur).to_dict()
     for key in INPUT_KEYS:
         if key != "currency":
             st.session_state[key] = defaults[key]
     st.session_state["what_if_result"] = None
+    st.session_state["pinned_scenarios"] = []
 
 
 def _apply_inputs_to_state(new_inputs: SimulationInputs) -> None:
@@ -191,6 +261,27 @@ def _apply_sweet_spot_cb(price_chg: float, discount: float) -> None:
     st.session_state["price_change_pct"] = float(price_chg)
     st.session_state["discount_pct"] = float(discount)
     st.session_state["what_if_result"] = None
+
+
+def _apply_single_field_cb(field_name: str, value: float) -> None:
+    st.session_state[field_name] = float(value)
+    st.session_state["what_if_result"] = None
+
+
+def _pin_current_strategy_cb() -> None:
+    name = str(st.session_state.get("pin_name_input", "")).strip()
+    pinned: list[dict[str, Any]] = st.session_state.get("pinned_scenarios", [])
+    if not name:
+        name = f"Snapshot {len(pinned) + 1}"
+    # Replace if same name exists, else append (max 4 pinned)
+    pinned = [p for p in pinned if p["name"] != name]
+    pinned.append({"name": name, "inputs": _current_inputs().to_dict()})
+    st.session_state["pinned_scenarios"] = pinned[-4:]
+    st.session_state["pin_name_input"] = f"Custom Strategy {len(st.session_state['pinned_scenarios']) + 1}"
+
+
+def _clear_pinned_cb() -> None:
+    st.session_state["pinned_scenarios"] = []
 
 
 def _current_inputs() -> SimulationInputs:
@@ -235,20 +326,39 @@ def _apply_what_if_cb() -> None:
     }
 
 
+def _set_what_if_example_cb(example: str) -> None:
+    st.session_state["what_if_text"] = example
+
+
 def _fmt_signed_currency(value: float, currency: str) -> str:
     formatted = format_currency(value, currency, compact=True)
     return f"+{formatted}" if value > 0 else formatted
 
 
-def _set_what_if_example_cb(example: str) -> None:
-    st.session_state["what_if_text"] = example
+def _render_kpi_card(
+    col: Any,
+    label: str,
+    value: str,
+    subtext: str,
+    delta_text: str | None = None,
+    delta_polarity: str = "neu",
+) -> None:
+    delta_html = ""
+    if delta_text:
+        cls = (
+            "delta-pos"
+            if delta_polarity == "pos"
+            else ("delta-neg" if delta_polarity == "neg" else "delta-neu")
+        )
+        delta_html = f'<span class="{cls}">{delta_text}</span>'
 
-
-def _render_kpi_card(col: Any, label: str, value: str, subtext: str) -> None:
     col.markdown(
         f"""
         <div class="kpi-card">
-            <div class="kpi-label">{label}</div>
+            <div class="kpi-top">
+                <div class="kpi-label">{label}</div>
+                {delta_html}
+            </div>
             <div class="kpi-value">{value}</div>
             <div class="kpi-sub">{subtext}</div>
         </div>
@@ -258,13 +368,19 @@ def _render_kpi_card(col: Any, label: str, value: str, subtext: str) -> None:
 
 
 def _get_default_api_key() -> str:
+    candidate_names = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "gemini_api_key")
     try:
-        secret_key = st.secrets.get("GEMINI_API_KEY", "")
-        if secret_key:
-            return str(secret_key)
+        for name in candidate_names:
+            secret_key = st.secrets.get(name, "")
+            if secret_key:
+                return str(secret_key).strip()
     except Exception:
         pass
-    return os.environ.get("GEMINI_API_KEY", "")
+    for name in candidate_names:
+        env_key = os.environ.get(name, "")
+        if env_key:
+            return env_key.strip()
+    return ""
 
 
 # Initialize session state
@@ -285,7 +401,7 @@ with st.sidebar:
     cfg = CURRENCY_CONFIG[cur]
 
     with st.expander("🤖 AI Engine Settings (Optional)", expanded=False):
-        if "gemini_api_key" not in st.session_state:
+        if not st.session_state.get("gemini_api_key"):
             st.session_state["gemini_api_key"] = _get_default_api_key()
         api_key_input = st.text_input(
             "Google Gemini API Key",
@@ -293,12 +409,27 @@ with st.sidebar:
             type="password",
             help="Optional. Leave blank to use the built-in deterministic consulting engine & NLP parser.",
         )
+        if st.button("🔌 Test Gemini Key", use_container_width=True):
+            ok, msg = test_gemini_connection(api_key_input)
+            if ok:
+                st.success(msg)
+            else:
+                st.error(msg)
         st.caption(
-            "Works out of the box without a key. Add a Gemini API key for live LLM verdicts."
+            "Works out of the box without a key. For permanent hosting, add `GEMINI_API_KEY` in Streamlit App Settings → Secrets."
         )
 
     st.divider()
     st.markdown("### 1. Pricing & Demand")
+    live_realized_preview = (
+        float(st.session_state["base_mrp"])
+        * (1.0 + float(st.session_state["price_change_pct"]) / 100.0)
+        * (1.0 - float(st.session_state["discount_pct"]) / 100.0)
+    )
+    st.markdown(
+        f"<div class='sidebar-stat'>Net Realized Price: <strong>{format_currency(live_realized_preview, cur)}</strong></div>",
+        unsafe_allow_html=True,
+    )
     st.slider(
         f"Base Price / MRP ({cfg['symbol']})",
         min_value=float(cfg["mrp_min"]),
@@ -401,34 +532,66 @@ with st.sidebar:
 # -------------------- RUN CORE ENGINE & ANALYTICS --------------------
 inputs = _current_inputs()
 outputs = run_simulation(inputs)
+base_case_inputs = apply_scenario_preset(inputs, "Base Case")
+base_case_out = run_simulation(base_case_inputs)
+
 sensitivity = build_sensitivity_grid(inputs)
 sweet_spot = sensitivity["sweet_spot"]
 benchmark = build_competitor_benchmark(inputs, outputs)
 alerts = evaluate_margin_leakage_alerts(inputs, outputs, benchmark)
-scenario_df = build_scenario_comparison(inputs)
-verdict = generate_executive_recommendation(
-    inputs=inputs,
-    outputs=outputs,
-    sweet_spot=sweet_spot,
-    alerts=alerts,
-    api_key=api_key_input,
-)
+pinned_list = st.session_state.get("pinned_scenarios", [])
+scenario_df = build_scenario_comparison(inputs, pinned_scenarios=pinned_list)
+tornado_df = build_tornado_sensitivity(inputs)
+projection_df = build_12_month_projection(inputs)
+cache_sig = json.dumps(inputs.to_dict(), sort_keys=True) + "|" + str(bool(api_key_input.strip())) + "|" + str(hash(api_key_input.strip()))
+verdict_cache: dict[str, dict[str, Any]] = st.session_state.setdefault("_verdict_cache", {})
+if cache_sig in verdict_cache:
+    verdict = verdict_cache[cache_sig]
+else:
+    verdict = generate_executive_recommendation(
+        inputs=inputs,
+        outputs=outputs,
+        sweet_spot=sweet_spot,
+        alerts=alerts,
+        api_key=api_key_input,
+    )
+    if "Live API" in verdict["source"] or not api_key_input.strip():
+        verdict_cache.clear()
+        verdict_cache[cache_sig] = verdict
 
 # -------------------- HERO HEADER & PRESET BUTTONS --------------------
+status_badge = (
+    "🟢 Profitable"
+    if outputs.ebitda > 0 and outputs.contribution_margin_per_unit > 0
+    else ("🟡 Margin Tight" if outputs.ebitda >= 0 else "🔴 Loss-Making")
+)
+gap_to_sweet = sweet_spot["ebitda"] - outputs.ebitda
+gap_text = (
+    f"Sweet Spot Upside: +{format_currency(gap_to_sweet, cur, compact=True)}/mo"
+    if gap_to_sweet > 100
+    else "At Optimal Profit Sweet Spot 🎯"
+)
+
 st.markdown(
-    """
+    f"""
     <div class="hero-banner">
-        <h1>📊 AI Pricing & Profitability Simulator — D2C Apparel Strategy</h1>
-        <p>
-            Interactive unit-economics, price-elasticity, and 2D sensitivity engine built for commercial decision-making.
-            Explore how discounting, RTO/returns, and pricing power reshape EBITDA in real time.
-        </p>
+        <div>
+            <h1>📊 AI Pricing & Profitability Simulator — D2C Apparel Strategy</h1>
+            <p>
+                Interactive unit-economics, elasticity, Tornado sensitivity & AI advisory workbench.
+                Model how pricing power, promos, and RTO drag reshape EBITDA in real time.
+            </p>
+        </div>
+        <div class="hero-pill">
+            <strong>{status_badge}</strong> &nbsp;|&nbsp; {outputs.ebitda_margin_pct:.1f}% EBITDA<br/>
+            <span style="font-size:0.78rem; color:#E2E8F0;">{gap_text}</span>
+        </div>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-p_col1, p_col2, p_col3, p_col4, p_col5 = st.columns([1.2, 1.2, 1.3, 1.4, 1.0])
+p_col1, p_col2, p_col3, p_col4, p_col5, p_col6 = st.columns([1.1, 1.15, 1.25, 1.5, 1.1, 0.9])
 p_col1.button(
     "📌 Base Case",
     use_container_width=True,
@@ -442,31 +605,38 @@ p_col2.button(
     args=("Volume Push",),
 )
 p_col3.button(
-    "💎 Premium Positioning",
+    "💎 Premium Tier",
     use_container_width=True,
     on_click=_apply_preset_cb,
     args=("Premium Positioning",),
 )
 p_col4.button(
-    f"🎯 Apply Sweet Spot ({sweet_spot['price_change_pct']:+.0f}% / {sweet_spot['discount_pct']:.0f}% off)",
+    f"🎯 Sweet Spot ({sweet_spot['price_change_pct']:+.0f}% / {sweet_spot['discount_pct']:.0f}% off)",
     type="primary",
     use_container_width=True,
     on_click=_apply_sweet_spot_cb,
     args=(sweet_spot["price_change_pct"], sweet_spot["discount_pct"]),
 )
-p_col5.button(
-    "↺ Reset Model",
+with p_col5:
+    with st.popover(f"📍 Pin ({len(pinned_list)})", use_container_width=True):
+        st.caption("Save your current sliders to compare side-by-side in Tab 2.")
+        st.text_input("Snapshot Name", key="pin_name_input")
+        pc_1, pc_2 = st.columns(2)
+        pc_1.button("Save Pin", use_container_width=True, on_click=_pin_current_strategy_cb)
+        pc_2.button("Clear All", use_container_width=True, on_click=_clear_pinned_cb)
+p_col6.button(
+    "↺ Reset",
     use_container_width=True,
     on_click=_reset_currency_defaults,
 )
 
 # -------------------- NATURAL LANGUAGE WHAT-IF BAR --------------------
-with st.container():
-    wf_c1, wf_c2 = st.columns([4.5, 1.2])
-    wf_query = wf_c1.text_input(
+with st.container(border=True):
+    wf_c1, wf_c2 = st.columns([4.6, 1.2])
+    wf_c1.text_input(
         "💬 Natural Language 'What-If' Bar",
         key="what_if_text",
-        placeholder="Try: What happens if COGS rises 12% and I run a 15% festive sale?",
+        placeholder="Ask e.g.: What happens if COGS rises 12% and I run a 15% festive sale?",
     )
     wf_c2.markdown("<div style='height: 1.72rem;'></div>", unsafe_allow_html=True)
     wf_c2.button(
@@ -477,17 +647,17 @@ with st.container():
 
     ex_cols = st.columns(3)
     examples = [
-        "What happens if COGS rises 12% and I run a 15% festive sale?",
-        "Raise price 10%, cut discount to 5%, and return rate drops to 14%",
-        "Marketing spend increases 20%, shipping rises 15%, elasticity -1.5",
+        ("🎉 Festive Sale + 12% COGS Spike", "What happens if COGS rises 12% and I run a 15% festive sale?"),
+        ("💎 +10% Price, 5% Cap, 14% RTO", "Raise price 10%, cut discount to 5%, and return rate drops to 14%"),
+        ("📈 +20% Ads, +15% Freight, ε = -1.5", "Marketing spend increases 20%, shipping rises 15%, elasticity -1.5"),
     ]
-    for idx, ex in enumerate(examples):
+    for idx, (label, ex_text) in enumerate(examples):
         ex_cols[idx].button(
-            f"Try: {ex[:44]}...",
+            label,
             key=f"ex_btn_{idx}",
             use_container_width=True,
             on_click=_set_what_if_example_cb,
-            args=(ex,),
+            args=(ex_text,),
         )
 
     wf_res = st.session_state.get("what_if_result")
@@ -503,31 +673,54 @@ with st.container():
         else:
             st.warning(wf_res["rationale"])
 
-# -------------------- LIVE KPI STRIP --------------------
+# -------------------- LIVE KPI STRIP WITH BASE CASE DELTAS --------------------
+ebitda_delta_vs_base = outputs.ebitda - base_case_out.ebitda
+rev_delta_vs_base = outputs.total_revenue - base_case_out.total_revenue
+vol_delta_vs_base = outputs.net_retained_units - base_case_out.net_retained_units
+gm_delta_pp = outputs.gross_margin_pct - base_case_out.gross_margin_pct
+cm_delta = outputs.contribution_margin_per_unit - base_case_out.contribution_margin_per_unit
+price_delta_vs_base = outputs.net_realized_price - base_case_out.net_realized_price
+ebitda_margin_bps = (outputs.ebitda_margin_pct - base_case_out.ebitda_margin_pct) * 100.0
+
+
+def _pol(val: float) -> str:
+    if abs(val) < 1e-3:
+        return "neu"
+    return "pos" if val > 0 else "neg"
+
+
 k1, k2, k3, k4 = st.columns(4)
 _render_kpi_card(
     k1,
     "Net Realized Price",
     format_currency(outputs.net_realized_price, cur),
-    f"Adj. MRP {format_currency(outputs.adjusted_mrp, cur)} • {inputs.discount_pct:.0f}% off ({outputs.effective_price_delta_pct:+.1f}% vs Base)",
+    f"Adj. MRP {format_currency(outputs.adjusted_mrp, cur)} • {inputs.discount_pct:.0f}% off",
+    delta_text=f"{_fmt_signed_currency(price_delta_vs_base, cur)} vs Base" if abs(price_delta_vs_base) >= 1 else "At Base",
+    delta_polarity=_pol(price_delta_vs_base),
 )
 _render_kpi_card(
     k2,
-    "Projected Volume (Retained)",
+    "Retained Volume",
     f"{outputs.net_retained_units:,.0f} units",
     f"{outputs.projected_gross_volume:,.0f} gross orders • {outputs.returned_units:,.0f} returns/RTO",
+    delta_text=f"{vol_delta_vs_base:+,.0f} vs Base" if abs(vol_delta_vs_base) >= 1 else "At Base",
+    delta_polarity=_pol(vol_delta_vs_base),
 )
 _render_kpi_card(
     k3,
     "Gross Margin %",
     f"{outputs.gross_margin_pct:.1f}%",
     f"Gross Profit {format_currency(outputs.gross_profit, cur, compact=True)} • COGS {format_currency(inputs.unit_cogs, cur)}/u",
+    delta_text=f"{gm_delta_pp:+.1f} pp vs Base" if abs(gm_delta_pp) >= 0.05 else "At Base",
+    delta_polarity=_pol(gm_delta_pp),
 )
 _render_kpi_card(
     k4,
     "Contribution Margin / Unit",
     format_currency(outputs.contribution_margin_per_unit, cur),
     f"CM2 Margin {outputs.contribution_margin_pct:.1f}% (pre-marketing)",
+    delta_text=f"{_fmt_signed_currency(cm_delta, cur)} vs Base" if abs(cm_delta) >= 1 else "At Base",
+    delta_polarity=_pol(cm_delta),
 )
 
 k5, k6, k7, k8 = st.columns(4)
@@ -536,12 +729,18 @@ _render_kpi_card(
     "Total Net Revenue",
     format_currency(outputs.total_revenue, cur, compact=True),
     f"GMV {format_currency(outputs.gross_merchandise_value, cur, compact=True)} before promo & RTO",
+    delta_text=f"{_fmt_signed_currency(rev_delta_vs_base, cur)} vs Base" if abs(rev_delta_vs_base) >= 1 else "At Base",
+    delta_polarity=_pol(rev_delta_vs_base),
 )
 _render_kpi_card(
     k6,
     "EBITDA / Net Profit",
     format_currency(outputs.ebitda, cur, compact=True),
     f"EBITDA Margin: {outputs.ebitda_margin_pct:.1f}%",
+    delta_text=f"{_fmt_signed_currency(ebitda_delta_vs_base, cur)} ({ebitda_margin_bps:+.0f} bps)"
+    if abs(ebitda_delta_vs_base) >= 1
+    else "At Base",
+    delta_polarity=_pol(ebitda_delta_vs_base),
 )
 be_val = (
     f"{outputs.break_even_gross_orders:,.0f} orders"
@@ -553,55 +752,93 @@ be_sub = (
     if outputs.break_even_retained_units is not None
     else "CM / unit is ≤ 0"
 )
-_render_kpi_card(k7, "Break-Even Volume", be_val, be_sub)
+be_ok = (
+    outputs.break_even_gross_orders is not None
+    and outputs.break_even_gross_orders <= inputs.market_capacity
+)
+_render_kpi_card(
+    k7,
+    "Break-Even Volume",
+    be_val,
+    be_sub,
+    delta_text="Within Cap" if be_ok else "Exceeds Cap",
+    delta_polarity="pos" if be_ok else "neg",
+)
 ltv_val = f"{outputs.ltv_to_cac_ratio:.2f}x" if outputs.ltv_to_cac_ratio is not None else "N/A"
 cac_sub = (
     f"Blended CAC {format_currency(outputs.blended_cac_per_retained_order, cur)} • {outputs.expected_orders_per_customer:.2f}x orders/cust"
     if outputs.blended_cac_per_retained_order is not None
     else "Set volume > 0"
 )
-_render_kpi_card(k8, "12-Mo LTV : CAC", ltv_val, cac_sub)
+ltv_pol = (
+    "pos"
+    if (outputs.ltv_to_cac_ratio or 0) >= 3.0
+    else ("neu" if (outputs.ltv_to_cac_ratio or 0) >= 2.5 else "neg")
+)
+_render_kpi_card(
+    k8,
+    "12-Mo LTV : CAC",
+    ltv_val,
+    cac_sub,
+    delta_text="Target ≥ 3.0x",
+    delta_polarity=ltv_pol,
+)
 
-# -------------------- MARGIN LEAKAGE ALERTS --------------------
-for alert in alerts:
-    css_cls = f"alert-{alert['severity']}"
-    icon = "🚨" if alert["severity"] == "critical" else ("⚠️" if alert["severity"] == "warning" else "✅")
-    st.markdown(
-        f"""
-        <div class="alert-box {css_cls}">
-            <strong>{icon} {alert['title']}</strong> &nbsp;|&nbsp; <code>{alert['metric']}</code><br/>
-            <span style="font-size:0.9rem;">{alert['detail']}</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+# -------------------- COMPACT GUARDRAIL HEALTH STRIP --------------------
+crit_count = sum(1 for a in alerts if a["severity"] == "critical")
+warn_count = sum(1 for a in alerts if a["severity"] == "warning")
+top_alert = alerts[0]
+strip_cls = (
+    "guardrail-critical"
+    if crit_count > 0
+    else ("guardrail-warning" if warn_count > 0 else "guardrail-healthy")
+)
+strip_summary = (
+    f"🚨 {crit_count} Critical • ⚠️ {warn_count} Warning"
+    if (crit_count + warn_count) > 0
+    else "✅ All Commercial Guardrails Passing"
+)
+st.markdown(
+    f"""
+    <div class="guardrail-strip {strip_cls}">
+        <strong>{strip_summary}</strong> &nbsp;|&nbsp;
+        <strong>Top Signal:</strong> {top_alert['title']} (<code>{top_alert['metric']}</code>) — {top_alert['detail']}
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+if len(alerts) > 1:
+    with st.expander(f"View All {len(alerts)} Margin-Leakage Diagnostics", expanded=False):
+        for a in alerts:
+            icon = "🚨" if a["severity"] == "critical" else ("⚠️" if a["severity"] == "warning" else "✅")
+            st.markdown(f"- {icon} **{a['title']}** (`{a['metric']}`): {a['detail']}")
 
 # -------------------- MAIN ANALYTICAL TABS --------------------
 tab1, tab2, tab3, tab4 = st.tabs(
     [
-        "🤖 P&L Waterfall & AI Advisor",
-        "📊 Scenario Comparison & Benchmarks",
-        "🔥 2D Sensitivity Heatmap & Elasticity",
+        "🤖 P&L Waterfall, AI Advisor & Goal Seek",
+        "📊 Scenarios, 12-Mo Trajectory & Competitors",
+        "🔥 2D Heatmap, Tornado & Elasticity",
         "📑 Consulting Case Study & Proof of Work",
     ]
 )
 
-# ==================== TAB 1: WATERFALL & AI ADVISOR ====================
+# ==================== TAB 1: WATERFALL, AI ADVISOR & GOAL SEEK ====================
 with tab1:
-    col_wf, col_ai = st.columns([1.25, 1.0])
+    col_wf, col_ai = st.columns([1.22, 1.0])
 
     with col_wf:
         st.subheader("Monthly P&L Bridge (GMV → EBITDA)")
         wf_labels = [
-            "Gross Merch. Value (GMV)",
+            "GMV (MRP)",
             "Discount Leakage",
-            "Returns / RTO Leakage",
+            "Returns / RTO",
             "Net Revenue",
             "Unit COGS",
-            "Forward & Reverse Logistics",
-            "Marketing / CAC Spend",
+            "Logistics & Fees",
+            "Marketing / CAC",
             "Fixed Overhead",
-            "EBITDA / Net Profit",
+            "EBITDA",
         ]
         wf_measures = [
             "absolute",
@@ -652,15 +889,55 @@ with tab1:
             )
         )
         fig_wf.update_layout(
-            height=470,
-            margin=dict(t=30, b=30, l=20, r=20),
-            yaxis_title=f"Amount ({cur})",
-            xaxis_tickangle=-25,
+            height=410,
+            margin=dict(t=28, b=20, l=15, r=15),
+            yaxis_title=f"Monthly Amount ({cur})",
+            xaxis_tickangle=-20,
             plot_bgcolor="#FFFFFF",
             paper_bgcolor="#FFFFFF",
             showlegend=False,
         )
         st.plotly_chart(fig_wf, use_container_width=True)
+
+        # Unit Economics Stack per Retained Order
+        if outputs.net_retained_units > 0:
+            st.markdown("##### Per-Retained-Order Unit Economics Split")
+            u_cogs = inputs.unit_cogs
+            u_log = outputs.total_variable_cost / outputs.net_retained_units
+            u_mktg = outputs.marketing_spend / outputs.net_retained_units
+            u_fix = outputs.fixed_costs / outputs.net_retained_units
+            u_prof = outputs.ebitda / outputs.net_retained_units
+
+            fig_unit = go.Figure()
+            for name, val, color in [
+                ("Unit COGS", u_cogs, "#64748B"),
+                ("Logistics + RTO", u_log, "#F59E0B"),
+                ("Marketing / CAC", u_mktg, "#8B5CF6"),
+                ("Fixed Overhead", u_fix, "#3B82F6"),
+                ("Net Profit / Unit", u_prof, "#059669" if u_prof >= 0 else "#DC2626"),
+            ]:
+                fig_unit.add_trace(
+                    go.Bar(
+                        name=name,
+                        y=["Unit Split"],
+                        x=[val],
+                        orientation="h",
+                        marker_color=color,
+                        text=[f"{name}: {format_currency(val, cur)}"],
+                        hovertemplate=f"{name}: {format_currency(val, cur)}<extra></extra>",
+                    )
+                )
+            fig_unit.update_layout(
+                barmode="relative",
+                height=145,
+                margin=dict(t=10, b=20, l=10, r=10),
+                plot_bgcolor="#FFFFFF",
+                paper_bgcolor="#FFFFFF",
+                xaxis_title=f"Per Retained Unit Breakdown ({cur}) vs Realized Price {format_currency(outputs.net_realized_price, cur)}",
+                yaxis_visible=False,
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
+            )
+            st.plotly_chart(fig_unit, use_container_width=True)
 
     with col_ai:
         st.subheader("AI Commercial Strategy Verdict")
@@ -668,7 +945,7 @@ with tab1:
             f"""
             <div class="verdict-card">
                 <span class="badge-pill">{verdict['source']}</span>
-                <h4 style="margin:0.6rem 0 0.75rem 0; color:#0F172A;">{verdict['headline']}</h4>
+                <h4 style="margin:0.55rem 0 0.25rem 0; color:#0F172A;">{verdict['headline']}</h4>
             </div>
             """,
             unsafe_allow_html=True,
@@ -676,6 +953,7 @@ with tab1:
         for idx, bullet in enumerate(verdict["bullets"], start=1):
             st.markdown(f"**{idx}.** {bullet}")
 
+        dl1, dl2 = st.columns(2)
         memo_md = generate_executive_memo_markdown(
             inputs=inputs,
             outputs=outputs,
@@ -683,21 +961,58 @@ with tab1:
             verdict=verdict,
             alerts=alerts,
         )
-        st.download_button(
-            label="📥 Download 1-Page Executive Memo (.md)",
+        dl1.download_button(
+            label="📥 Executive Memo (.md)",
             data=memo_md,
             file_name="d2c_pricing_executive_memo.md",
             mime="text/markdown",
             use_container_width=True,
         )
+        dl2.download_button(
+            label="📊 Scenario Data (.csv)",
+            data=scenario_df.to_csv(index=False),
+            file_name="d2c_scenario_comparison.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+
+        # Target EBITDA Goal Seek Solver
+        with st.container(border=True):
+            st.markdown("##### 🎯 Target EBITDA Goal Seek")
+            default_goal = max(
+                float(round(outputs.ebitda * 1.25, -3)),
+                float(round(sweet_spot["ebitda"] * 0.9, -3)),
+            )
+            target_ebitda = st.number_input(
+                f"Desired Monthly EBITDA ({cur})",
+                value=float(default_goal),
+                step=float(50000.0 if cur == "INR" else 2000.0),
+            )
+            goal_solutions = solve_goal_seek(inputs, target_ebitda)
+            for g_idx, sol in enumerate(goal_solutions):
+                g_c1, g_c2 = st.columns([3.3, 1.0])
+                if sol["achievable"]:
+                    g_c1.markdown(
+                        f"✅ **{sol['lever']}:** {sol['summary']} "
+                        f"*(hits {format_currency(sol['resulting_ebitda'], cur, compact=True)} / {sol['resulting_margin_pct']:.1f}%)*"
+                    )
+                    g_c2.button(
+                        "Apply",
+                        key=f"goal_apply_{g_idx}",
+                        use_container_width=True,
+                        on_click=_apply_single_field_cb,
+                        args=(sol["field"], sol["required_value"]),
+                    )
+                else:
+                    g_c1.caption(f"⚪ **{sol['lever']}:** {sol['summary']}")
 
         with st.expander("🔍 Inspect Live Simulation JSON (Sent to LLM)", expanded=False):
             st.code(json.dumps(verdict["payload"], indent=2), language="json")
 
 
-# ==================== TAB 2: SCENARIOS & BENCHMARKS ====================
+# ==================== TAB 2: SCENARIOS, 12-MO TRAJECTORY & BENCHMARKS ====================
 with tab2:
-    st.subheader("3 Commercial Scenarios vs. Live Strategy")
+    st.subheader("Commercial Scenarios & Pinned Strategies")
     display_df = scenario_df.copy()
     display_df["Net Realized Price"] = display_df["Net Realized Price"].map(
         lambda x: format_currency(x, cur)
@@ -720,7 +1035,7 @@ with tab2:
         lambda x: f"{x:.2f}x" if pd.notnull(x) else "N/A"
     )
     display_df["EBITDA vs Base"] = display_df["EBITDA vs Base"].map(
-        lambda x: format_currency(x, cur, compact=True)
+        lambda x: _fmt_signed_currency(x, cur)
     )
     display_df["EBITDA Margin Δ (bps)"] = display_df["EBITDA Margin Δ (bps)"].map(
         lambda x: f"{x:+.0f} bps"
@@ -751,9 +1066,9 @@ with tab2:
             )
         )
         fig_sc.update_layout(
-            title="Revenue vs. EBITDA Across Commercial Scenarios",
+            title="Monthly Revenue vs. EBITDA by Strategy",
             barmode="group",
-            height=410,
+            height=400,
             yaxis_title=f"Monthly Amount ({cur})",
             plot_bgcolor="#FFFFFF",
             paper_bgcolor="#FFFFFF",
@@ -762,47 +1077,75 @@ with tab2:
         st.plotly_chart(fig_sc, use_container_width=True)
 
     with sc_col2:
-        bm_df = benchmark["df"]
-        bar_colors = [
-            "#2563EB" if is_sim else "#CBD5E1" for is_sim in bm_df["IsSimulated"]
-        ]
-        fig_bm = go.Figure(
-            go.Bar(
-                x=bm_df["Price"],
-                y=bm_df["Brand"],
-                orientation="h",
-                marker_color=bar_colors,
-                text=[format_currency(p, cur) for p in bm_df["Price"]],
-                textposition="outside",
-                customdata=bm_df["Tier"],
-                hovertemplate="%{y}<br>Price: %{text}<br>Tier: %{customdata}<extra></extra>",
+        fig_proj = go.Figure()
+        palette = {
+            "Base Case": "#64748B",
+            "Volume Push": "#DC2626",
+            "Premium Positioning": "#059669",
+            "Current Live": "#2563EB",
+        }
+        for sc_name in ["Base Case", "Volume Push", "Premium Positioning", "Current Live"]:
+            sub = projection_df[projection_df["Scenario"] == sc_name]
+            fig_proj.add_trace(
+                go.Scatter(
+                    x=sub["Month"],
+                    y=sub["Cumulative EBITDA"],
+                    name=sc_name,
+                    mode="lines+markers",
+                    line=dict(
+                        color=palette[sc_name],
+                        width=3 if sc_name in ("Premium Positioning", "Current Live") else 2,
+                        dash="dot" if sc_name == "Base Case" else "solid",
+                    ),
+                )
             )
-        )
-        fig_bm.add_vline(
-            x=benchmark["category_median"],
-            line_dash="dash",
-            line_color="#D97706",
-            annotation_text=f"Category Median ({format_currency(benchmark['category_median'], cur)})",
-            annotation_position="top right",
-        )
-        fig_bm.update_layout(
-            title=f"Competitor Price Benchmark — {benchmark['positioning']}",
-            height=410,
-            xaxis_title=f"Selling Price ({cur})",
+        fig_proj.update_layout(
+            title="12-Month Cumulative EBITDA Trajectory (Repeat-Cohort Compounding)",
+            height=400,
+            yaxis_title=f"Cumulative EBITDA ({cur})",
+            hovermode="x unified",
             plot_bgcolor="#FFFFFF",
             paper_bgcolor="#FFFFFF",
-            margin=dict(l=20, r=40, t=55, b=30),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
         )
-        st.plotly_chart(fig_bm, use_container_width=True)
-        st.caption(
-            f"Simulated Price Index vs. Peer Median: **{benchmark['price_index_vs_median']:.0f}** "
-            "(100 = Parity). Keeps you anchored against market willingness-to-pay."
+        st.plotly_chart(fig_proj, use_container_width=True)
+
+    # Competitor Benchmark Bar (Full Width for Clean Labels)
+    bm_df = benchmark["df"]
+    bar_colors = ["#2563EB" if is_sim else "#CBD5E1" for is_sim in bm_df["IsSimulated"]]
+    fig_bm = go.Figure(
+        go.Bar(
+            x=bm_df["Price"],
+            y=bm_df["Brand"],
+            orientation="h",
+            marker_color=bar_colors,
+            text=[format_currency(p, cur) for p in bm_df["Price"]],
+            textposition="outside",
+            customdata=bm_df["Tier"],
+            hovertemplate="%{y}<br>Price: %{text}<br>Tier: %{customdata}<extra></extra>",
         )
+    )
+    fig_bm.add_vline(
+        x=benchmark["category_median"],
+        line_dash="dash",
+        line_color="#D97706",
+        annotation_text=f"Category Median ({format_currency(benchmark['category_median'], cur)})",
+        annotation_position="top right",
+    )
+    fig_bm.update_layout(
+        title=f"Competitor Price Benchmark — {benchmark['positioning']} (Price Index: {benchmark['price_index_vs_median']:.0f})",
+        height=320,
+        xaxis_title=f"Selling Price ({cur})",
+        plot_bgcolor="#FFFFFF",
+        paper_bgcolor="#FFFFFF",
+        margin=dict(l=20, r=50, t=55, b=30),
+    )
+    st.plotly_chart(fig_bm, use_container_width=True)
 
 
-# ==================== TAB 3: 2D SENSITIVITY HEATMAP & ELASTICITY ====================
+# ==================== TAB 3: 2D HEATMAP, TORNADO & ELASTICITY ====================
 with tab3:
-    hm_c1, hm_c2 = st.columns([2.2, 1.0])
+    hm_c1, hm_c2 = st.columns([2.1, 1.1])
     with hm_c1:
         heatmap_metric = st.radio(
             "Heatmap Metric",
@@ -811,7 +1154,7 @@ with tab3:
         )
     with hm_c2:
         st.success(
-            f"**Profit Sweet Spot:** `{sweet_spot['price_change_pct']:+.0f}%` Price | "
+            f"**2D Sweet Spot:** `{sweet_spot['price_change_pct']:+.0f}%` Price | "
             f"`{sweet_spot['discount_pct']:.0f}%` Discount → "
             f"**{format_currency(sweet_spot['ebitda'], cur, compact=True)}** "
             f"({sweet_spot['ebitda_margin_pct']:.1f}% margin)"
@@ -849,7 +1192,6 @@ with tab3:
             hovertemplate="Price Change: %{y}<br>Discount: %{x}<br>Value: %{text}<extra></extra>",
         )
     )
-    # Mark exact profit-maximizing sweet spot
     fig_hm.add_trace(
         go.Scatter(
             x=[f"{int(sweet_spot['discount_pct'])}% off"],
@@ -864,55 +1206,97 @@ with tab3:
         )
     )
     fig_hm.update_layout(
-        title=f"2D Sensitivity Grid: Price Change (-20%..+20%) vs. Discount % (0%..30%) — {heatmap_metric}",
+        title=f"2D Sensitivity Matrix: Price Change (-20%..+20%) vs. Discount % (0%..30%) — {heatmap_metric}",
         xaxis_title="Promotional Discount %",
         yaxis_title="Strategic Price Change %",
-        height=480,
-        margin=dict(t=50, b=40, l=60, r=20),
+        height=450,
+        margin=dict(t=50, b=35, l=60, r=20),
     )
     st.plotly_chart(fig_hm, use_container_width=True)
 
-    # Elasticity & Profit Tradeoff Curve across price changes at current discount
-    p_range = np.linspace(-20, 20, 21)
-    curve_rev, curve_ebitda, curve_vol = [], [], []
-    for pc in p_range:
-        c_in = SimulationInputs(**{**inputs.to_dict(), "price_change_pct": float(pc)})
-        c_out = run_simulation(c_in)
-        curve_rev.append(c_out.total_revenue)
-        curve_ebitda.append(c_out.ebitda)
-        curve_vol.append(c_out.net_retained_units)
+    t_col1, t_col2 = st.columns(2)
+    with t_col1:
+        fig_tornado = go.Figure()
+        fig_tornado.add_trace(
+            go.Bar(
+                name="Adverse Shock (EBITDA Δ)",
+                y=tornado_df["Lever"],
+                x=tornado_df["Downside Δ"],
+                orientation="h",
+                marker_color="#EF4444",
+                text=[_fmt_signed_currency(v, cur) for v in tornado_df["Downside Δ"]],
+                textposition="auto",
+                customdata=tornado_df["Driver Note"],
+                hovertemplate="%{y}<br>%{customdata}<br>Impact: %{text}<extra></extra>",
+            )
+        )
+        fig_tornado.add_trace(
+            go.Bar(
+                name="Favorable Shock (EBITDA Δ)",
+                y=tornado_df["Lever"],
+                x=tornado_df["Upside Δ"],
+                orientation="h",
+                marker_color="#059669",
+                text=[_fmt_signed_currency(v, cur) for v in tornado_df["Upside Δ"]],
+                textposition="auto",
+                customdata=tornado_df["Driver Note"],
+                hovertemplate="%{y}<br>%{customdata}<br>Impact: %{text}<extra></extra>",
+            )
+        )
+        fig_tornado.add_vline(x=0, line_color="#0F172A", line_width=1.5)
+        fig_tornado.update_layout(
+            title="Tornado Sensitivity: Which Lever Moves EBITDA Most?",
+            barmode="overlay",
+            height=380,
+            xaxis_title=f"Monthly EBITDA Change ({cur})",
+            plot_bgcolor="#FFFFFF",
+            paper_bgcolor="#FFFFFF",
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
+            margin=dict(l=10, r=20, t=55, b=30),
+        )
+        st.plotly_chart(fig_tornado, use_container_width=True)
 
-    fig_curve = go.Figure()
-    fig_curve.add_trace(
-        go.Scatter(
-            x=p_range,
-            y=curve_ebitda,
-            name="Monthly EBITDA",
-            mode="lines+markers",
-            line=dict(color="#059669", width=3),
+    with t_col2:
+        p_range = np.linspace(-20, 20, 21)
+        curve_rev, curve_ebitda = [], []
+        for pc in p_range:
+            c_in = SimulationInputs(**{**inputs.to_dict(), "price_change_pct": float(pc)})
+            c_out = run_simulation(c_in)
+            curve_rev.append(c_out.total_revenue)
+            curve_ebitda.append(c_out.ebitda)
+
+        fig_curve = go.Figure()
+        fig_curve.add_trace(
+            go.Scatter(
+                x=p_range,
+                y=curve_ebitda,
+                name="Monthly EBITDA",
+                mode="lines+markers",
+                line=dict(color="#059669", width=3),
+            )
         )
-    )
-    fig_curve.add_trace(
-        go.Scatter(
-            x=p_range,
-            y=curve_rev,
-            name="Total Revenue",
-            mode="lines",
-            line=dict(color="#2563EB", width=2, dash="dot"),
-            yaxis="y2",
+        fig_curve.add_trace(
+            go.Scatter(
+                x=p_range,
+                y=curve_rev,
+                name="Total Revenue",
+                mode="lines",
+                line=dict(color="#2563EB", width=2, dash="dot"),
+                yaxis="y2",
+            )
         )
-    )
-    fig_curve.update_layout(
-        title=f"Elasticity Tradeoff Curve (at current {inputs.discount_pct:.0f}% discount, ε = {inputs.elasticity:.2f})",
-        xaxis_title="Strategic Price Change (%)",
-        yaxis=dict(title=f"EBITDA ({cur})"),
-        yaxis2=dict(title=f"Total Revenue ({cur})", overlaying="y", side="right"),
-        height=340,
-        plot_bgcolor="#FFFFFF",
-        paper_bgcolor="#FFFFFF",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
-    )
-    st.plotly_chart(fig_curve, use_container_width=True)
+        fig_curve.update_layout(
+            title=f"Elasticity Tradeoff (at {inputs.discount_pct:.0f}% discount, ε = {inputs.elasticity:.2f})",
+            xaxis_title="Strategic Price Change (%)",
+            yaxis=dict(title=f"EBITDA ({cur})"),
+            yaxis2=dict(title=f"Total Revenue ({cur})", overlaying="y", side="right"),
+            height=380,
+            hovermode="x unified",
+            plot_bgcolor="#FFFFFF",
+            paper_bgcolor="#FFFFFF",
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
+        )
+        st.plotly_chart(fig_curve, use_container_width=True)
 
 
 # ==================== TAB 4: CASE STUDY & PROOF OF WORK ====================
@@ -927,7 +1311,7 @@ with tab4:
             - **Situation:** A growth-stage D2C apparel brand relies on perpetual 15–28% promotional discounting to drive top-line order volume.
             - **Complication:** Rising CAC, 18%+ Return/RTO logistics drag, and deep markdowns erode contribution margin even as GMV grows.
             - **Question:** *How should the brand optimize list price and discount depth under elastic demand to maximize monthly EBITDA without pricing out of the market?*
-            - **Answer:** Shift from promo-led volume chasing toward margin-accretive price realization anchored by the 2D sensitivity sweet spot and RTO reduction.
+            - **Answer:** Shift from promo-led volume chasing toward margin-accretive price realization anchored by the 2D sensitivity sweet spot, Tornado lever prioritization, and RTO reduction.
             """
         )
 
@@ -961,8 +1345,8 @@ with tab4:
         st.markdown("#### 3. Resume-Ready Impact Bullets (Live Calibrated)")
         resume_text = (
             f"• Built an interactive AI Pricing & Profitability Simulator (Python, Streamlit, Plotly) modeling price elasticity (ε={inputs.elasticity:.1f}), "
-            f"RTO logistics drag, and unit economics across 3 commercial scenarios, identifying a pricing sweet spot that lifted projected EBITDA margin by "
-            f"{margin_lift_pp:+.1f} percentage points ({ebitda_lift_pct:+.0f}% EBITDA growth).\n"
+            f"RTO logistics drag, Tornado sensitivity, and Target EBITDA Goal Seek across 3 commercial scenarios, identifying a pricing sweet spot that lifted "
+            f"projected EBITDA margin by {margin_lift_pp:+.1f} percentage points ({ebitda_lift_pct:+.0f}% EBITDA growth).\n"
             f"• Integrated a Gemini-powered strategy engine with automated margin-leakage guardrails and a natural-language What-If parser to translate "
             f"live P&L simulation JSON into quantified executive pricing recommendations."
         )
@@ -976,29 +1360,20 @@ with tab4:
                 "discount_pct": float(sweet_spot["discount_pct"]),
             }
         )
-        base_inputs = SimulationInputs(
-            **{
-                **inputs.to_dict(),
-                "price_change_pct": 0.0,
-                "discount_pct": 15.0,
-                "return_rto_rate_pct": 18.0,
-            }
-        )
-        base_out = run_simulation(base_inputs)
         opt_out = run_simulation(opt_inputs)
 
         pnl_rows = [
-            ("GMV (at Adjusted MRP)", base_out.gross_merchandise_value, outputs.gross_merchandise_value, opt_out.gross_merchandise_value),
-            ("(-) Discount Leakage", -base_out.discount_leakage, -outputs.discount_leakage, -opt_out.discount_leakage),
-            ("(-) Returns / RTO Leakage", -base_out.return_revenue_leakage, -outputs.return_revenue_leakage, -opt_out.return_revenue_leakage),
-            ("Net Revenue", base_out.total_revenue, outputs.total_revenue, opt_out.total_revenue),
-            ("(-) COGS", -base_out.total_cogs, -outputs.total_cogs, -opt_out.total_cogs),
-            ("Gross Profit", base_out.gross_profit, outputs.gross_profit, opt_out.gross_profit),
-            ("(-) Fulfillment & Reverse Logistics", -base_out.total_variable_cost, -outputs.total_variable_cost, -opt_out.total_variable_cost),
-            ("Contribution Profit (CM2)", base_out.contribution_profit_pre_mktg, outputs.contribution_profit_pre_mktg, opt_out.contribution_profit_pre_mktg),
-            ("(-) Marketing / CAC Spend", -base_out.marketing_spend, -outputs.marketing_spend, -opt_out.marketing_spend),
-            ("(-) Fixed Overhead", -base_out.fixed_costs, -outputs.fixed_costs, -opt_out.fixed_costs),
-            ("EBITDA / Net Profit", base_out.ebitda, outputs.ebitda, opt_out.ebitda),
+            ("GMV (at Adjusted MRP)", base_case_out.gross_merchandise_value, outputs.gross_merchandise_value, opt_out.gross_merchandise_value),
+            ("(-) Discount Leakage", -base_case_out.discount_leakage, -outputs.discount_leakage, -opt_out.discount_leakage),
+            ("(-) Returns / RTO Leakage", -base_case_out.return_revenue_leakage, -outputs.return_revenue_leakage, -opt_out.return_revenue_leakage),
+            ("Net Revenue", base_case_out.total_revenue, outputs.total_revenue, opt_out.total_revenue),
+            ("(-) COGS", -base_case_out.total_cogs, -outputs.total_cogs, -opt_out.total_cogs),
+            ("Gross Profit", base_case_out.gross_profit, outputs.gross_profit, opt_out.gross_profit),
+            ("(-) Fulfillment & Reverse Logistics", -base_case_out.total_variable_cost, -outputs.total_variable_cost, -opt_out.total_variable_cost),
+            ("Contribution Profit (CM2)", base_case_out.contribution_profit_pre_mktg, outputs.contribution_profit_pre_mktg, opt_out.contribution_profit_pre_mktg),
+            ("(-) Marketing / CAC Spend", -base_case_out.marketing_spend, -outputs.marketing_spend, -opt_out.marketing_spend),
+            ("(-) Fixed Overhead", -base_case_out.fixed_costs, -outputs.fixed_costs, -opt_out.fixed_costs),
+            ("EBITDA / Net Profit", base_case_out.ebitda, outputs.ebitda, opt_out.ebitda),
         ]
         pnl_df = pd.DataFrame(
             [

@@ -12,9 +12,9 @@ import requests
 from engine import SimulationInputs, SimulationOutputs, format_currency, run_simulation
 
 
-GEMINI_ENDPOINT = (
-    "https://generativelanguage.googleapis.com/v1beta/models/"
-    "gemini-2.5-flash:generateContent"
+GEMINI_MODELS = (
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
 )
 
 
@@ -242,8 +242,18 @@ def _compute_counterfactuals(
     }
 
 
-def _call_gemini(prompt: str, api_key: str, json_mode: bool = False) -> str:
-    """Invoke Gemini 2.5 Flash via REST API and return text content."""
+def _strip_json_fences(raw: str) -> str:
+    """Remove optional ```json ... ``` wrappers returned by LLMs."""
+    cleaned = raw.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return cleaned.strip()
+
+
+def _call_gemini(prompt: str, api_key: str, json_mode: bool = False) -> tuple[str, str]:
+    """Invoke Gemini via REST API using x-goog-api-key header and return (text, model_used)."""
+    clean_key = api_key.strip().strip('"').strip("'")
     payload: dict[str, Any] = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.2},
@@ -251,18 +261,55 @@ def _call_gemini(prompt: str, api_key: str, json_mode: bool = False) -> str:
     if json_mode:
         payload["generationConfig"]["responseMimeType"] = "application/json"
 
-    resp = requests.post(
-        f"{GEMINI_ENDPOINT}?key={api_key.strip()}",
-        json=payload,
-        timeout=18,
-    )
-    resp.raise_for_status()
-    data = resp.json()
-    candidates = data.get("candidates", [])
-    if not candidates:
-        raise ValueError("Empty response from Gemini API.")
-    parts = candidates[0].get("content", {}).get("parts", [])
-    return "".join(part.get("text", "") for part in parts).strip()
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": clean_key,
+    }
+
+    last_err: Exception | None = None
+    for model_name in GEMINI_MODELS:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+        try:
+            resp = requests.post(url, headers=headers, json=payload, timeout=18)
+            if resp.status_code == 404:
+                last_err = RuntimeError(f"Model {model_name} returned 404")
+                continue
+            if not resp.ok:
+                err_msg = resp.text[:220]
+                try:
+                    err_json = resp.json()
+                    err_msg = err_json.get("error", {}).get("message", err_msg)
+                except Exception:
+                    pass
+                raise RuntimeError(f"HTTP {resp.status_code}: {err_msg}")
+            data = resp.json()
+            candidates = data.get("candidates", [])
+            if not candidates:
+                raise ValueError("Empty candidates list from Gemini API.")
+            parts = candidates[0].get("content", {}).get("parts", [])
+            text = "".join(part.get("text", "") for part in parts).strip()
+            return text, model_name
+        except Exception as exc:
+            last_err = exc
+            if "HTTP 400" in str(exc) or "HTTP 401" in str(exc) or "HTTP 403" in str(exc):
+                break  # Key/auth errors won't be fixed by switching model
+
+    raise RuntimeError(str(last_err or "Gemini API call failed"))
+
+
+def test_gemini_connection(api_key: str) -> tuple[bool, str]:
+    """Run a lightweight connectivity check for the provided Gemini API key."""
+    if not api_key or not api_key.strip():
+        return False, "No API key provided."
+    try:
+        text, model_used = _call_gemini(
+            "Reply with exactly the single word: OK",
+            api_key=api_key,
+            json_mode=False,
+        )
+        return True, f"Connected to {model_used} ({text[:20]})"
+    except Exception as exc:
+        return False, str(exc)
 
 
 def generate_executive_recommendation(
@@ -291,19 +338,19 @@ def generate_executive_recommendation(
             f"VERIFIED_COUNTERFACTUALS:\n{json.dumps(cf, indent=2)}"
         )
         try:
-            raw = _call_gemini(prompt, api_key=api_key, json_mode=True)
-            parsed = json.loads(raw)
+            raw, model_used = _call_gemini(prompt, api_key=api_key, json_mode=True)
+            parsed = json.loads(_strip_json_fences(raw))
             bullets = parsed.get("bullets", [])
             headline = parsed.get("headline", "AI Commercial Verdict")
             if isinstance(bullets, list) and len(bullets) >= 3:
                 return {
                     "headline": str(headline),
                     "bullets": [str(b) for b in bullets[:3]],
-                    "source": "Gemini 2.5 Flash (Live API)",
+                    "source": f"{model_used} (Live API)",
                     "payload": payload,
                 }
         except Exception as exc:
-            fallback_reason = f"Rule Engine Fallback (Gemini call failed: {exc})"
+            fallback_reason = f"Rule Engine Fallback ({exc})"
         else:
             fallback_reason = "Rule Engine Fallback (Incomplete Gemini JSON)"
     else:
@@ -429,8 +476,8 @@ def parse_what_if_query(
             '{"updates": {<field>: <new_value>}, "changes": ["short description", ...], "rationale": "1 sentence"}'
         )
         try:
-            raw = _call_gemini(schema_prompt, api_key=api_key, json_mode=True)
-            parsed = json.loads(raw)
+            raw, model_used = _call_gemini(schema_prompt, api_key=api_key, json_mode=True)
+            parsed = json.loads(_strip_json_fences(raw))
             updates = parsed.get("updates", {})
             if isinstance(updates, dict) and updates:
                 new_inputs = current_inputs
@@ -443,7 +490,7 @@ def parse_what_if_query(
                 return {
                     "updated_inputs": new_inputs,
                     "changes": [str(c) for c in parsed.get("changes", [])],
-                    "source": "Gemini 2.5 Flash (NL Parser)",
+                    "source": f"{model_used} (NL Parser)",
                     "rationale": str(parsed.get("rationale", "Applied AI-parsed scenario deltas.")),
                 }
         except Exception:
